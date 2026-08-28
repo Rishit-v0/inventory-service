@@ -1,0 +1,1 @@
+order-002#{"event_id":"test-002","event_type":"OrderCreated","aggregate_id":"order-002","occurred_at":"2026-08-21T04:10:00+00:00","payload":{"customer_id":"cust-1","items":[{"sku":"WIDGET-001","quantity":5}]}}

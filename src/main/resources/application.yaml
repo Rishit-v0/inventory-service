@@ -1,0 +1,152 @@
+spring:
+  application:
+    name: inventory-service
+
+  threads:
+    virtual:
+      enabled: true
+
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:inventory_db}
+    username: ${DB_USER:app}
+    password: ${DB_PASSWORD:app}
+    hikari:
+      pool-name: inv-pool
+      # Sizing rule: (listener concurrency) + (outbox threads) + small headroom.
+      # A pool larger than the number of threads that can actually be inside a
+      # transaction does nothing but add Postgres backends, and each backend
+      # costs memory and increases lock-manager contention. Bigger is not safer.
+      maximum-pool-size: ${DB_POOL_SIZE:40}
+      minimum-idle: ${DB_POOL_SIZE:40}
+      connection-timeout: 3000
+      max-lifetime: 900000
+      auto-commit: false
+      data-source-properties:
+        reWriteBatchedInserts: true
+        # Every hot statement is now a fixed-text array query, so the server-side
+        # prepared statement cache actually gets hits. Prepare on first use.
+        prepareThreshold: 1
+        preparedStatementCacheQueries: 512
+        tcpKeepAlive: true
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 100
+          batch_versioned_data: true
+        order_inserts: true
+        order_updates: true
+        query:
+          in_clause_parameter_padding: true
+        connection:
+          provider_disables_autocommit: true
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 200ms
+      lettuce:
+        pool:
+          max-active: 32
+          max-idle: 16
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    consumer:
+      group-id: inventory-service
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      isolation-level: read_committed
+      # Larger batches amortise the six fixed statements per batch over more
+      # orders. This is the single highest-leverage knob in the file: at 500
+      # records the per-batch overhead is ~1.2% of the work; at 2000 it is 0.3%.
+      max-poll-records: ${KAFKA_MAX_POLL_RECORDS:2000}
+      fetch-min-size: 262144
+      fetch-max-wait: 50
+      properties:
+        max.poll.interval.ms: 300000
+        session.timeout.ms: 45000
+        heartbeat.interval.ms: 3000
+        partition.assignment.strategy: org.apache.kafka.clients.consumer.CooperativeStickyAssignor
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    producer:
+      acks: all
+      retries: 10
+      batch-size: 262144
+      properties:
+        linger.ms: 5
+        compression.type: lz4
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        buffer.memory: 134217728
+        delivery.timeout.ms: 120000
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+    listener:
+      type: batch
+      ack-mode: manual_immediate
+      # One thread per partition. Anything above the partition count sits idle;
+      # anything below leaves partitions queued behind a busy thread.
+      concurrency: ${KAFKA_CONCURRENCY:24}
+
+app:
+  kafka:
+    consumer-group: inventory-service   # MUST match the listener groupId above
+    topics:
+      order-events: order.events
+      payment-events: payment.events
+      inventory-events: inventory.events
+    dlq-suffix: .dlq
+  outbox:
+    poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:50}
+    batch-size: ${OUTBOX_BATCH_SIZE:1000}
+    publisher-threads: ${OUTBOX_PUBLISHER_THREADS:6}
+    backlog-pause-threshold: 50000
+    in-flight-batches: ${OUTBOX_IN_FLIGHT:2}
+  reservation:
+    bucket-probe-retries: 3        # retained for config compatibility; unused
+    default-bucket-count: 16
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  metrics:
+    distribution:
+      percentiles-histogram:
+        inventory.batch: true
+        outbox.publish.wait: true
+      percentiles:
+        inventory.batch: 0.5,0.95,0.99
+      slo:
+        inventory.batch: 10ms,50ms,100ms,500ms
+  tracing:
+    sampling:
+      # 5% sampling costs real CPU at 10k msg/sec. Keep it low under load and
+      # raise it deliberately when investigating.
+      probability: ${TRACE_SAMPLE:0.001}
+  otlp:
+    tracing:
+      endpoint: ${OTLP_ENDPOINT:http://localhost:4318/v1/traces}
+
+logging:
+  level:
+    com.rishit.inventory: INFO
