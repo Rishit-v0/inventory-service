@@ -41,43 +41,52 @@ below is about keeping the guarantees while going ~60x faster.
 ## Architecture
 
 ```mermaid
-flowchart LR
-    subgraph Upstream
-        OE[order.events<br/>24 partitions]
-        PE[payment.events<br/>24 partitions]
-    end
+flowchart TB
+   subgraph UP[" Upstream topics "]
+      direction LR
+      OE["order.events<br/><small>24 partitions</small>"]
+      PE["payment.events<br/><small>24 partitions</small>"]
+   end
 
-    subgraph Service["Inventory Service"]
-        direction TB
-        L[InventoryEventListener<br/>batch listener, 24 threads]
-        SP[StockPlanner<br/>pure in-memory allocation]
-        RS[ReservationService<br/>one transaction per batch]
-        OD[OutboxDrainer<br/>6 threads, SKIP LOCKED]
-    end
+   subgraph SVC[" Inventory Service "]
+      direction TB
+      L["InventoryEventListener<br/><small>batch listener · 24 threads<br/>parse · affinity · replan retries</small>"]
+      RS["ReservationService<br/><small>ONE transaction per batch</small>"]
+      SP["StockPlanner<br/><small>pure in-memory allocation<br/>no DB · no locks</small>"]
+      OD["OutboxDrainer<br/><small>6 threads · SKIP LOCKED</small>"]
+   end
 
-    subgraph PG["PostgreSQL"]
-        direction TB
-        CO[consumer_offsets<br/>1 row per partition]
-        SR[stock_reservations<br/>UNIQUE order_id, sku]
-        IS[inventory_stock<br/>guarded UPDATE]
-        OB[outbox_events]
-    end
+   subgraph PG[" PostgreSQL "]
+      direction LR
+      CO["consumer_offsets<br/><small>1 row per partition</small>"]
+      SR["stock_reservations<br/><small>UNIQUE (order_id, sku)</small>"]
+      IS["inventory_stock<br/><small>guarded UPDATE</small>"]
+      OB["outbox_events"]
+   end
 
-    IE[inventory.events]
+   IE["inventory.events"]
 
-    OE --> L
-    PE --> L
-    L --> SP
-    SP --> RS
-    RS --> CO
-    RS --> SR
-    RS --> IS
-    RS --> OB
-    OB --> OD
-    OD --> IE
+   OE --> L
+   PE --> L
+   L --> RS
+   RS -. "calls" .-> SP
 
-    style Service fill:#f6f8fa,stroke:#57606a
-    style PG fill:#eef6ff,stroke:#0969da
+   RS -- "1 · read watermark" --> CO
+   RS -- "2 · snapshot (no lock)" --> IS
+   RS -- "4 · INSERT ON CONFLICT" --> SR
+   RS -- "5 · INSERT outcomes" --> OB
+   RS -- "6 · guarded UPDATE" --> IS
+   RS -- "7 · advance watermark" --> CO
+
+   OB --> OD --> IE
+
+   classDef svc fill:#1f6feb22,stroke:#1f6feb,color:inherit
+   classDef db  fill:#2da44e22,stroke:#2da44e,color:inherit
+   classDef up  fill:#8250df22,stroke:#8250df,color:inherit
+
+   class SVC svc
+   class PG db
+   class UP up
 ```
 
 The transactional outbox keeps the database write and the Kafka publish
